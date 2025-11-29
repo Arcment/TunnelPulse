@@ -1,0 +1,9 @@
+__pycache__
+.hfd
+.DS_Store
+.vscode
+
+logs/*.log
+
+config/*.yaml
+!config/example.yaml

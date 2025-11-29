@@ -1,0 +1,17 @@
+default_profile: work
+
+profiles:
+  work:
+    ssh_host: "work.example.com"
+    ssh_port: 22
+    ssh_user: "alice"
+    ssh_key_path: "~/.ssh/id_rsa"
+    local_socks_addr: "127.0.0.1:1080"
+
+  # home:
+  #   ssh_host: "home.example.com"
+  #   ssh_port: 22
+  #   ssh_user: "alice"
+  #   ssh_key_path: "~/.ssh/id_ed25519"
+  #   ssh_password:
+  #   local_socks_addr: "127.0.0.1:1081"
