@@ -8,11 +8,12 @@ import yaml
 @dataclass
 class ProfileConfig:
     ssh_host: str
-    ssh_port: int
-    ssh_user: str
-    ssh_key_path: Optional[str]
-    ssh_password: Optional[str]
-    local_socks_addr: str
+    ssh_port: Optional[int] = None
+    ssh_user: Optional[str] = None
+    ssh_key_path: Optional[str] = None
+    ssh_password: Optional[str] = None
+    local_socks_addr: str = "127.0.0.1:1080"
+    ssh_config_path: Optional[str] = None
 
 
 @dataclass
@@ -35,11 +36,12 @@ def load_config(path: str) -> AppConfig:
     for name, cfg in profiles_raw.items():
         profiles[name] = ProfileConfig(
             ssh_host=cfg["ssh_host"],
-            ssh_port=int(cfg.get("ssh_port", 22)),
-            ssh_user=cfg["ssh_user"],
+            ssh_port=int(cfg["ssh_port"]) if cfg.get("ssh_port") is not None else None,
+            ssh_user=cfg.get("ssh_user"),
             ssh_key_path=_expand_path(cfg.get("ssh_key_path")),
             ssh_password=cfg.get("ssh_password"),
             local_socks_addr=cfg.get("local_socks_addr", "127.0.0.1:1080"),
+            ssh_config_path=_expand_path(cfg.get("ssh_config_path")),
         )
     default_profile = raw.get("default_profile") or next(iter(profiles), None)
     if not default_profile:

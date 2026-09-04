@@ -1,75 +1,133 @@
-# Async SSH SOCKS5 Proxy with TUI
+# TunnelPulse — AsyncSSH SOCKS5 Proxy with TUI
 
-An asyncio-based SOCKS5 proxy that forwards traffic over a persistent SSH connection and exposes live stats via a Textual TUI.
+An asyncio and AsyncSSH SOCKS5 proxy which reads host aliases from your local `~/.ssh/config`, shares a persistent SSH connection across requests, and displays connection counts, traffic totals, and rates in a Textual TUI.
 
-Note: Over 80% of the code is AI-generated content.
+[简体中文](README-zh.md)
 
-## Features
-- Local SOCKS5 (CONNECT) listener; traffic forwarded through SSH.
-- Single SSH session with per-request channels (asyncssh).
-- Metrics (per-connection/global bytes and rates) via `StatsManager`.
-- Full-screen TUI showing status and active connections.
-- YAML config with profiles; CLI flags to pick profile and log files.
+## What is reused
 
-## Directory Layout
-- `core/ssh_proxy.py` — manages SSH connection and tunnels.
-- `core/socks_server.py` — minimal SOCKS5 server handing streams to SSHProxy.
-- `core/stats.py` — metrics collection and snapshots for the UI.
-- `ui/tui_app.py` — Textual TUI that polls stats and renders a table.
-- `config/loader.py` — YAML config loader + profiles.
-- `config/example.yaml` — sample config.
-- `main.py` — integration entrypoint.
-- `tests/test_stats_demo.py` — quick stats simulation script.
+- **Configuration:** inherit `HostName`, `User`, `Port`, `IdentityFile`, and other supported SSH settings without duplicating them in YAML.
+- **Connection:** each running proxy instance owns one AsyncSSH connection. SOCKS requests open separate channels on it without logging in again. A lock prevents concurrent callers from creating duplicate connections; a closed connection is replaced when needed.
+- **Process boundary:** startup still establishes and authenticates a connection, and exit closes that connection. TunnelPulse does not attach to SSH sessions owned by a terminal, VS Code, or another process. OpenSSH `ControlMaster`, `ControlPath`, and `ControlPersist` are not used.
 
-## How It Works (flow)
-1) Parse CLI args (`main.py`).  
-2) Load YAML config/profile (`config/loader.py`).  
-3) Create `StatsManager`, `SSHProxy`, `SocksServer`.  
-4) Start SSH keep-alive and SOCKS listener.  
-5) Launch Textual TUI (pulls `StatsManager.get_snapshot()` every second).  
-6) On quit, stop TUI → stop SOCKS → close SSH.
+AsyncSSH supports `Include`, common `Match` conditions, `ProxyJump`, `ProxyCommand`, and other settings, but not every OpenSSH option. See [supported client configuration options](https://asyncssh.readthedocs.io/en/stable/api.html). Jump hosts require additional SSH connections along the configured route.
 
-## Requirements
-- Python 3.10+
-- Dependencies: `asyncssh`, `textual`, `pyyaml`
+## Installation
 
-Install:
+Requires Python 3.10+:
+
 ```bash
-pip install asyncssh textual pyyaml
+python -m pip install asyncssh textual pyyaml
 ```
 
-## Configuration
+## Quick start
+
+Given an entry in `~/.ssh/config` such as the following, or any existing host alias:
+
+```sshconfig
+Host work
+    HostName work.example.com
+    User alice
+    Port 22
+    IdentityFile ~/.ssh/id_ed25519
+```
+
+Start directly with the alias, without YAML:
+
+```bash
+python main.py --ssh-host work
+```
+
+The default SOCKS listener is `127.0.0.1:1080`. To choose another port:
+
+```bash
+python main.py --ssh-host work --socks-addr 127.0.0.1:1081
+```
+
+Send traffic through the proxy, resolving destination names on the SSH server:
+
+```bash
+curl --socks5-hostname 127.0.0.1:1080 https://example.com
+```
+
+Press `q` to exit. Only SOCKS5 CONNECT is supported; UDP forwarding and SOCKS username/password authentication are not implemented.
+
+## Multiple YAML profiles
+
 See `config/example.yaml`:
+
 ```yaml
 default_profile: work
 profiles:
   work:
-    ssh_host: "work.example.com"
-    ssh_port: 22
-    ssh_user: "alice"
-    ssh_key_path: "~/.ssh/id_rsa"
+    ssh_host: work
     local_socks_addr: "127.0.0.1:1080"
+  home:
+    ssh_host: home
+    local_socks_addr: "127.0.0.1:1081"
 ```
 
-CLI picks config/profile:
+Profile names can differ from SSH aliases. The `ssh_host` value matches a `Host` entry in the SSH configuration.
+
 ```bash
 python main.py --config config/example.yaml --profile work
 ```
 
-## Running
-Start the proxy + TUI (logs go to files by default):
+Without `--config`, the app reads `config/example.yaml`. Without `--profile`, it selects `default_profile`, or the first profile if no default is specified. Replace the example alias `work` with an alias from your configuration.
+
+### Optional overrides
+
+| YAML field | Purpose | When omitted |
+| --- | --- | --- |
+| `ssh_host` | SSH alias or actual hostname | Required |
+| `local_socks_addr` | Local SOCKS listener | `127.0.0.1:1080` |
+| `ssh_config_path` | Custom OpenSSH configuration file | `~/.ssh/config` |
+| `ssh_port` | Override SSH port | Inherit SSH configuration |
+| `ssh_user` | Override username | Inherit SSH configuration |
+| `ssh_key_path` | Override identity file | Inherit SSH configuration and AsyncSSH defaults |
+| `ssh_password` | Explicit authentication password | No password supplied |
+
+Omit overrides or set them to `null` to inherit settings. Existing YAML files with explicit usernames, ports, and keys remain supported. Remove those fields to inherit their values from the SSH configuration.
+
+A custom SSH configuration can also be selected from the command line:
+
 ```bash
-python main.py --config config/example.yaml --log-level INFO --log-file logs/app.log --tui-log logs/textual.log
+python main.py --ssh-host work --ssh-config ~/.ssh/config-work
 ```
 
-Use your browser/curl with SOCKS5 pointing to `local_socks_addr`.
+`--ssh-host` bypasses YAML and profile selection, using application defaults for other settings. `--ssh-config` and `--socks-addr` work in either mode and override the corresponding YAML values. Explicit YAML connection parameters override SSH configuration settings.
 
-Quit the TUI with `q`.
+## Authentication, host verification, and reconnection
+
+AsyncSSH selects keys and the SSH agent according to its configuration. For an encrypted key, you can load it into your agent with `ssh-add ~/.ssh/id_ed25519` before starting the app.
+
+Server host keys are verified using SSH settings such as `UserKnownHostsFile`, or the default `~/.ssh/known_hosts`. For a new host, run `ssh work`, verify the server fingerprint, and save the host key before using TunnelPulse. Previous versions disabled verification by default; this has been corrected, so connections to unrecorded hosts may now fail with existing application configurations.
+
+The app retains its 10-second connection timeout and 30-second keepalive interval, which take precedence over the corresponding SSH settings. A background loop checks connection status every 5 seconds; healthy connections are reused, and failed connection attempts are retried after 3 seconds. A lost SSH connection interrupts existing forwards. Reconnection enables new requests but does not replay interrupted ones.
 
 ## Logging
-- Application logs: `--log-file` (no console output to avoid TUI flicker).
-- Textual logs: `--tui-log` or set `TEXTUAL_LOG` env var.
 
-## Notes / Next Steps
-- Harden error handling/timeouts for production.
-- Add auth for SOCKS and richer TUI interactions (filters/reconnect actions).
+Logs go to files by default to keep the TUI readable:
+
+```bash
+python main.py --ssh-host work --log-level INFO --log-file logs/app.log --tui-log logs/textual.log
+```
+
+- Application log: `logs/app.log`, including connection, authentication, and host verification errors.
+- Textual log: `logs/textual.log`, configurable with `--tui-log`.
+
+## Code layout and tests
+
+- `core/ssh_proxy.py`: SSH configuration inheritance, persistent connection, and channel forwarding.
+- `core/socks_server.py`: local SOCKS5 CONNECT server.
+- `core/stats.py`: per-connection and global traffic metrics.
+- `config/loader.py`: YAML configuration and profile selection.
+- `ui/tui_app.py`: live statistics interface.
+- `main.py`: command-line entry point and application lifecycle.
+- `tests/test_ssh_config.py`: configuration inheritance, concurrent reuse, reconnection, and host verification tests.
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Tests use temporary configurations, temporary keys, and local test servers. They do not contact real remote hosts or modify your SSH configuration.

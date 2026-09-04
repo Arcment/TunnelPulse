@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import uuid
 from typing import Optional
 
@@ -14,19 +15,23 @@ LOG = logging.getLogger(__name__)
 
 
 class SSHProxy:
-    """Maintains a single SSH connection and opens per-request tunnels."""
+    """Resolve an SSH config alias and share one AsyncSSH connection per instance.
+
+    This reuses configuration and channels, not another process's OpenSSH session.
+    """
 
     def __init__(
         self,
         host: str,
-        port: int,
-        username: str,
+        port: Optional[int] = None,
+        username: Optional[str] = None,
         password: Optional[str] = None,
         client_keys: Optional[str] = None,
         known_hosts: Optional[str] = None,
         connect_timeout: float = 10.0,
         keepalive_interval: float = 30.0,
         stats: Optional[StatsManager] = None,
+        config_path: Optional[str] = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -34,38 +39,48 @@ class SSHProxy:
         self.password = password
         self.client_keys = client_keys
         self.known_hosts = known_hosts
+        self.config_path = config_path
         self.connect_timeout = connect_timeout
         self.keepalive_interval = keepalive_interval
         self._conn: Optional["asyncssh.SSHClientConnection"] = None
         self._conn_lock = asyncio.Lock()
         self._stats = stats
+        self._closed = False
 
     @property
     def is_connected(self) -> bool:
-        if not self._conn:
-            return False
-        transport = getattr(self._conn, "_transport", None)
-        if transport:
-            return not transport.is_closing()
-        return False
+        return self._conn is not None and not self._conn.is_closed()
 
     async def connect(self) -> None:
         if asyncssh is None:
             raise RuntimeError("asyncssh is required for SSHProxy")
         async with self._conn_lock:
+            if self._closed:
+                raise RuntimeError("SSH proxy is closed")
             if self.is_connected:
                 return
-            LOG.info("Connecting to SSH %s:%s as %s", self.host, self.port, self.username)
-            self._conn = await asyncssh.connect(
-                self.host,
-                port=self.port,
-                username=self.username,
-                password=self.password,
-                client_keys=self.client_keys,
-                known_hosts=self.known_hosts,
-                connect_timeout=self.connect_timeout,
-                keepalive_interval=self.keepalive_interval,
-            )
+            # Omitted arguments inherit ~/.ssh/config and AsyncSSH defaults.
+            # In particular, None disables keys/host verification in AsyncSSH;
+            # it must not be passed for absent application settings.
+            options = {
+                "connect_timeout": self.connect_timeout,
+                "keepalive_interval": self.keepalive_interval,
+            }
+            for name, value in (
+                ("port", self.port),
+                ("username", self.username),
+                ("password", self.password),
+            ):
+                if value is not None:
+                    options[name] = value
+            if self.client_keys:
+                options["client_keys"] = [os.path.expanduser(self.client_keys)]
+            if self.known_hosts:
+                options["known_hosts"] = os.path.expanduser(self.known_hosts)
+            if self.config_path:
+                options["config"] = [os.path.expanduser(self.config_path)]
+            LOG.info("Connecting using SSH host/config alias %s", self.host)
+            self._conn = await asyncssh.connect(self.host, **options)
             LOG.info("SSH connection established")
 
     async def create_tunnel(
@@ -134,6 +149,7 @@ class SSHProxy:
 
     async def close(self) -> None:
         async with self._conn_lock:
+            self._closed = True
             if self._conn:
                 LOG.info("Closing SSH connection")
                 self._conn.close()

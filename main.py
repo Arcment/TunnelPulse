@@ -5,7 +5,7 @@ import logging
 import os
 from typing import Tuple
 
-from config.loader import get_profile, load_config
+from config.loader import ProfileConfig, get_profile, load_config
 from core.ssh_proxy import SSHProxy
 from core.socks_server import SocksServer
 from core.stats import StatsManager
@@ -29,8 +29,15 @@ async def run_app(args: argparse.Namespace) -> None:
         handlers=[logging.FileHandler(args.log_file, encoding="utf-8")] if args.log_file else [],
         force=True,
     )
-    config = load_config(args.config)
-    profile = get_profile(config, args.profile)
+    if args.ssh_host:
+        profile = ProfileConfig(ssh_host=args.ssh_host)
+    else:
+        config = load_config(args.config)
+        profile = get_profile(config, args.profile)
+    if args.ssh_config:
+        profile.ssh_config_path = args.ssh_config
+    if args.socks_addr:
+        profile.local_socks_addr = args.socks_addr
     bind_host, bind_port = parse_addr(profile.local_socks_addr)
 
     stats = StatsManager(window_seconds=10)
@@ -40,6 +47,7 @@ async def run_app(args: argparse.Namespace) -> None:
         username=profile.ssh_user,
         password=profile.ssh_password,
         client_keys=profile.ssh_key_path,
+        config_path=profile.ssh_config_path,
         stats=stats,
     )
     socks_server = SocksServer(bind_host, bind_port, ssh_proxy=ssh_proxy, stats=stats)
@@ -55,29 +63,31 @@ async def run_app(args: argparse.Namespace) -> None:
             await asyncio.sleep(5)
 
     ssh_task = asyncio.create_task(_keep_ssh_connected())
-    await socks_server.start()
-    if args.tui_log:
-        os.environ["TEXTUAL_LOG"] = args.tui_log
-
-    tui = ProxyTUI(
-        stats_provider=stats,
-        socks_addr=profile.local_socks_addr,
-        ssh_status=lambda: ssh_proxy.is_connected,
-    )
     try:
+        await socks_server.start()
+        if args.tui_log:
+            os.environ["TEXTUAL_LOG"] = args.tui_log
+        tui = ProxyTUI(
+            stats_provider=stats,
+            socks_addr=profile.local_socks_addr,
+            ssh_status=lambda: ssh_proxy.is_connected,
+        )
         await tui.run_async()
     finally:
         ssh_task.cancel()
-        await socks_server.stop()
-        await ssh_proxy.close()
         with contextlib.suppress(asyncio.CancelledError):
             await ssh_task
+        await socks_server.stop()
+        await ssh_proxy.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Async SSH SOCKS5 proxy with TUI monitor")
     parser.add_argument("--config", default="config/example.yaml", help="Path to YAML config file")
     parser.add_argument("--profile", default=None, help="Profile name to use from config")
+    parser.add_argument("--ssh-host", help="SSH config Host alias; bypasses YAML config/profile")
+    parser.add_argument("--ssh-config", help="OpenSSH config file (default: ~/.ssh/config)")
+    parser.add_argument("--socks-addr", help="Override SOCKS listen address (default: 127.0.0.1:1080)")
     parser.add_argument(
         "--log-level",
         default="INFO",

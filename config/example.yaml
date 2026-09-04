@@ -2,16 +2,19 @@ default_profile: work
 
 profiles:
   work:
-    ssh_host: "work.example.com"
-    ssh_port: 22
-    ssh_user: "alice"
-    ssh_key_path: "~/.ssh/id_rsa"
+    # Host alias in ~/.ssh/config; for example: Host work
+    ssh_host: "work"
     local_socks_addr: "127.0.0.1:1080"
 
+    # Optional: use another OpenSSH configuration file.
+    # ssh_config_path: "~/.ssh/config-work"
+
+    # Optional overrides. Omit these to inherit your SSH configuration.
+    # ssh_port: 2222
+    # ssh_user: "alice"
+    # ssh_key_path: "~/.ssh/id_ed25519"
+    # ssh_password: null
+
   # home:
-  #   ssh_host: "home.example.com"
-  #   ssh_port: 22
-  #   ssh_user: "alice"
-  #   ssh_key_path: "~/.ssh/id_ed25519"
-  #   ssh_password:
+  #   ssh_host: "home"
   #   local_socks_addr: "127.0.0.1:1081"
